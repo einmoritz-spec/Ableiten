@@ -30,18 +30,18 @@
     </div>
 
     <div class="fn-group">
-      <button id="fnPill" class="fn-pill" aria-haspopup="dialog" aria-expanded="false" data-tip="Funktion ändern (F)">
+      <button id="fnPill" class="fn-pill" aria-haspopup="dialog" aria-expanded="false" data-tip="fn">
         <span class="fn-label"><i>f</i>(<i>x</i>) =</span>
         <span id="fnText" class="fn-text"></span>
         <svg class="ic chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
       </button>
-      <button id="btnRandom" class="icon-btn accent" data-icon="shuffle" data-tip="Zufallsfunktion (R)" aria-label="Zufallsfunktion"></button>
+      <button id="btnRandom" class="icon-btn accent" data-icon="shuffle" data-tip="random" aria-label="Zufallsfunktion"></button>
     </div>
 
     <div class="actions">
-      <button id="btnShare" class="icon-btn" data-icon="share" data-tip="Link teilen" aria-label="Link teilen"></button>
-      <button id="btnFullscreen" class="icon-btn" data-icon="maximize" data-tip="Vollbild" aria-label="Vollbild"></button>
-      <button id="btnSolution" class="btn-solution" data-icon="eye" data-tip="f′(x) zeigen (L)"><span>Lösung</span></button>
+      <button id="btnShare" class="icon-btn" data-icon="share" data-tip="share" aria-label="Link teilen"></button>
+      <button id="btnFullscreen" class="icon-btn" data-icon="maximize" data-tip="fullscreen" aria-label="Vollbild"></button>
+      <button id="btnSolution" class="btn-solution" data-icon="eye" data-tip="solution"><span>Lösung</span></button>
     </div>
 
     <div id="fnPopover" class="popover" role="dialog" aria-label="Funktion" hidden>
@@ -68,34 +68,34 @@
         <span><i>x</i>₀ = <b id="tX">0</b></span><span class="dotsep"></span><span><i>m</i> = <b id="tM">0</b></span>
       </div>
       <div class="zoom">
-        <button id="btnZoomIn" data-icon="plus" data-tip="Hineinzoomen (+)" data-tip-pos="left" aria-label="Hineinzoomen"></button>
-        <button id="btnZoomOut" data-icon="minus" data-tip="Herauszoomen (−)" data-tip-pos="left" aria-label="Herauszoomen"></button>
-        <button id="btnZoomReset" data-icon="reset" data-tip="Ausschnitt zurücksetzen (0)" data-tip-pos="left" aria-label="Ausschnitt zurücksetzen"></button>
+        <button id="btnZoomIn" data-icon="plus" data-tip="zoomIn" aria-label="Hineinzoomen"></button>
+        <button id="btnZoomOut" data-icon="minus" data-tip="zoomOut" aria-label="Herauszoomen"></button>
+        <button id="btnZoomReset" data-icon="reset" data-tip="zoomReset" aria-label="Ausschnitt zurücksetzen"></button>
       </div>
       <canvas id="cvTop"></canvas>
     </section>
 
     <nav class="toolbar" aria-label="Werkzeuge">
       <div class="seg">
-        <button data-tool="pen" data-icon="pencil" data-tip="Stift (1)" aria-label="Stift"></button>
-        <button data-tool="zero" data-icon="zero" class="t-zero" data-tip="Nullstelle (2)" aria-label="Nullstelle"></button>
-        <button data-tool="dot" data-icon="dot" class="t-dot" data-tip="Punkt (3)" aria-label="Punkt"></button>
-        <button data-tool="eraser" data-icon="eraser" data-tip="Radierer (4)" aria-label="Radierer"></button>
+        <button data-tool="pen" data-icon="pencil" data-tip="pen" aria-label="Stift"></button>
+        <button data-tool="zero" data-icon="zero" class="t-zero" data-tip="zero" aria-label="Nullstelle"></button>
+        <button data-tool="dot" data-icon="dot" class="t-dot" data-tip="dot" aria-label="Punkt"></button>
+        <button data-tool="eraser" data-icon="eraser" data-tip="eraser" aria-label="Radierer"></button>
       </div>
 
       <div class="helps">
-        <button data-help="extrema" data-icon="extrema" class="h-red" data-tip="Extrempunkte → Nullstellen von f′" aria-label="Extrempunkte"></button>
-        <button data-help="monotony" data-icon="monotony" class="h-green" data-tip="Monotonie → Vorzeichen von f′" aria-label="Monotonie"></button>
-        <button data-help="inflection" data-icon="inflection" class="h-violet" data-tip="Wendepunkte → Extrema von f′" aria-label="Wendepunkte"></button>
+        <button data-help="extrema" data-icon="extrema" class="h-red" data-tip="extrema" aria-label="Extrempunkte"></button>
+        <button data-help="monotony" data-icon="monotony" class="h-green" data-tip="monotony" aria-label="Monotonie"></button>
+        <button data-help="inflection" data-icon="inflection" class="h-violet" data-tip="inflection" aria-label="Wendepunkte"></button>
         <span class="vsep"></span>
-        <button data-help="tangent" data-icon="tangent" class="h-violet" data-tip="Tangente (T) – oben ziehen" aria-label="Tangente"></button>
-        <button data-help="slopeDot" data-icon="slopeDot" class="h-violet" data-tip="Steigung unten als Punkt" aria-label="Steigungspunkt"></button>
+        <button data-help="tangent" data-icon="tangent" class="h-violet" data-tip="tangent" aria-label="Tangente"></button>
+        <button data-help="slopeDot" data-icon="slopeDot" class="h-violet" data-tip="slopeDot" aria-label="Steigungspunkt"></button>
       </div>
 
       <div class="edit">
-        <button id="btnUndo" class="icon-btn" data-icon="undo" data-tip="Rückgängig (Strg+Z)" aria-label="Rückgängig"></button>
-        <button id="btnClear" class="icon-btn danger" data-icon="trash" data-tip="Zeichnung löschen (Entf)" aria-label="Zeichnung löschen"></button>
-        <button id="btnCheck" class="btn-check" data-icon="check" data-tip="Mit f′(x) vergleichen (P)"><span>Prüfen</span></button>
+        <button id="btnUndo" class="icon-btn" data-icon="undo" data-tip="undo" aria-label="Rückgängig"></button>
+        <button id="btnClear" class="icon-btn danger" data-icon="trash" data-tip="clear" aria-label="Zeichnung löschen"></button>
+        <button id="btnCheck" class="btn-check" data-icon="check" data-tip="check"><span>Prüfen</span></button>
       </div>
     </nav>
 

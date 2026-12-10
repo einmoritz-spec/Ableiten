@@ -3,6 +3,7 @@ import { derivative, analyze } from './analysis.js';
 import { randomFunction, CATEGORIES } from './random.js';
 import { Plane, COLORS } from './graph.js';
 import { icon, hydrateIcons } from './icons.js';
+import { initTooltips } from './tooltip.js';
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -373,7 +374,6 @@ function setSolution(on) {
   const b = $('#btnSolution');
   b.classList.toggle('on', on);
   b.querySelector('.ic').outerHTML = icon(on ? 'eyeOff' : 'eye');
-  b.dataset.tip = on ? 'f′(x) verbergen (L)' : 'f′(x) zeigen (L)';
   requestRender();
 }
 
@@ -549,6 +549,7 @@ function bind() {
 
 // ---------- Start ----------
 hydrateIcons();
+initTooltips({ solutionOn: () => state.solution, tangentOn: () => state.help.tangent });
 buildPopover();
 bind();
 setTool('pen');
