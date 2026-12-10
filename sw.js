@@ -1,5 +1,5 @@
 // Offline-Cache: App-Dateien zuerst aus dem Netz, sonst aus dem Cache
-const CACHE = 'ableiten-v6';
+const CACHE = 'ableiten-v7';
 const FILES = [
   './', 'index.html', 'css/style.css', 'icon.svg', 'manifest.webmanifest',
   'js/app.js', 'js/parser.js', 'js/analysis.js', 'js/random.js', 'js/graph.js', 'js/icons.js', 'js/tooltip.js', 'js/ruler.js', 'js/guide.js',

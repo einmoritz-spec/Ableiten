@@ -1,6 +1,6 @@
 import { compile, prettyHTML } from './parser.js';
 import { derivative, analyze } from './analysis.js';
-import { randomFunction, CATEGORIES } from './random.js';
+import { randomFunction, CATEGORIES, LEVELS } from './random.js';
 import { Plane, COLORS } from './graph.js';
 import { icon, hydrateIcons } from './icons.js';
 import { initTooltips } from './tooltip.js';
@@ -10,9 +10,8 @@ import { buildSteps, slopePoints } from './guide.js';
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
 const STORE = 'ableiten:v1';
-
-const DEFAULT_VIEW = { xMin: -5, xMax: 5, yMin: -4.5, yMax: 4.5 };
 const DEFAULT_EXPR = '1/4x^3 - 3/8x^2 - 3/2x + 2';
+const MIN_ZOOM = 0.2, MAX_ZOOM = 8;
 
 const PRESETS = [
   { label: 'Gerade', expr: '1/2x + 1' },
@@ -31,7 +30,8 @@ const saved = (() => { try { return JSON.parse(localStorage.getItem(STORE)) || {
 const state = {
   expr: DEFAULT_EXPR,
   f: null, fp: null,
-  view: { ...DEFAULT_VIEW },
+  cam: { cx: 0, cy: 0, zoom: 1 },      // Mittelpunkt und Zoom; beide Achsen gleich skaliert
+  view: { xMin: -5, xMax: 5, yMin: -4.2, yMax: 4.2 },
   features: { extrema: [], inflections: [] },
   tool: 'pen',
   strokes: [], zeros: [], dots: [], history: [],
@@ -40,19 +40,71 @@ const state = {
   solution: false,
   categories: saved.categories?.length ? saved.categories : ['quadratic', 'cubic', 'quartic'],
   penSeen: false,
-  guide: -1,
-  steps: [],
+  // Lösungsweg
+  guide: -1, steps: [], revealed: new Set(), solved: new Set(), signs: {}, curveOk: false,
+  // Serie
+  streak: saved.streak || 0, scoredExpr: null, peeked: false,
 };
 
 function persist() {
   try {
-    localStorage.setItem(STORE, JSON.stringify({ expr: state.expr, help: state.help, categories: state.categories }));
+    localStorage.setItem(STORE, JSON.stringify({ expr: state.expr, help: state.help, categories: state.categories, streak: state.streak }));
   } catch { /* privater Modus */ }
 }
 
 const top = new Plane($('#cvTop'), state.view);
 const bottom = new Plane($('#cvBottom'), state.view);
 const ruler = new Ruler();
+
+// ---------- Ausschnitt (gleiche Einheiten auf beiden Achsen) ----------
+function paneSize() {
+  const r = top.canvas.getBoundingClientRect();
+  return { w: Math.max(1, r.width), h: Math.max(1, r.height) };
+}
+// Standard: mindestens x von −5 bis 5 und y von −4,2 bis 4,2 sichtbar
+const baseUnit = (w, h) => Math.min(w / 10, h / 8.4);
+const unit = () => { const { w, h } = paneSize(); return baseUnit(w, h) * state.cam.zoom; };
+
+function syncView() {
+  const { w, h } = paneSize();
+  const u = baseUnit(w, h) * state.cam.zoom;
+  const v = state.view;
+  const nv = {
+    xMin: state.cam.cx - w / 2 / u, xMax: state.cam.cx + w / 2 / u,
+    yMin: state.cam.cy - h / 2 / u, yMax: state.cam.cy + h / 2 / u,
+  };
+  const changed = Math.abs(nv.xMin - v.xMin) + Math.abs(nv.xMax - v.xMax) + Math.abs(nv.yMin - v.yMin) + Math.abs(nv.yMax - v.yMax) > 1e-9;
+  if (changed) Object.assign(v, nv);
+  return changed;
+}
+
+function analyzeNow() {
+  if (!state.f) return;
+  state.features = analyze(state.f, state.view.xMin, state.view.xMax);
+  if (state.guide >= 0) { buildGuide(); evaluateStep(); renderGuide(); }
+}
+
+// Zoomen um einen Punkt (Bildschirmkoordinaten der Ebene)
+function zoomAt(factor, plane, q) {
+  const { w, h } = paneSize();
+  q ??= { x: w / 2, y: h / 2 };
+  const anchor = plane.toMath(q.x, q.y);
+  const zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, state.cam.zoom / factor));
+  const u = baseUnit(w, h) * zoom;
+  state.cam = { zoom, cx: anchor.x - (q.x - w / 2) / u, cy: anchor.y + (q.y - h / 2) / u };
+  requestRender();
+}
+const zoom = (factor) => zoomAt(factor, top);
+function panBy(dx, dy) {
+  const u = unit();
+  state.cam.cx -= dx / u;
+  state.cam.cy += dy / u;
+  requestRender();
+}
+function resetView() {
+  state.cam = { cx: 0, cy: 0, zoom: 1 };
+  requestRender();
+}
 
 // ---------- Funktion setzen ----------
 function setFunction(expr, { resetDrawing = true } = {}) {
@@ -66,6 +118,7 @@ function setFunction(expr, { resetDrawing = true } = {}) {
     return false;
   }
   $('#fnError').hidden = true;
+  const changed = expr.trim() !== state.expr;
   state.expr = expr.trim();
   state.f = f;
   state.fp = derivative(f);
@@ -76,18 +129,14 @@ function setFunction(expr, { resetDrawing = true } = {}) {
     closeGuide(false);
     setSolution(false);
   }
+  if (changed || resetDrawing) { state.peeked = false; state.scoredExpr = null; }
   hideToast();
-  reanalyze();
+  syncView();
+  analyzeNow();
   updateUrl();
   persist();
-  return true;
-}
-
-function reanalyze() {
-  if (!state.f) return;
-  state.features = analyze(state.f, state.view.xMin, state.view.xMax);
-  if (state.guide >= 0) { buildGuide(); renderGuide(); }
   requestRender();
+  return true;
 }
 
 function updateUrl() {
@@ -114,16 +163,29 @@ function monotonySegments() {
   return segs;
 }
 
+// Was der Lösungsweg gerade einblendet
+function guideShow() {
+  if (state.guide < 0) return {};
+  const cur = state.steps[state.guide];
+  if (!cur) return {};
+  if (state.revealed.has(state.guide)) return cur.show;
+  return state.steps[state.guide - 1]?.show || {};
+}
+
 function render() {
+  if (syncView()) {
+    analyzeNow();
+    state.tangentX = Math.max(state.view.xMin, Math.min(state.view.xMax, state.tangentX));
+  }
   const { f, fp, features } = state;
-  const g = (state.guide >= 0 && state.steps[state.guide]?.show) || {};
+  const g = guideShow();
   const help = {
     ...state.help,
     extrema: state.help.extrema || !!g.extrema,
     monotony: state.help.monotony || !!g.monotony,
     inflection: state.help.inflection || !!g.inflection,
   };
-  const slopes = g.slopes && f ? slopePoints(fp, features, state.view) : [];
+  const slopes = g.slopes && f ? slopePoints(fp, features, state.view, 4) : [];
   const fmt = (n) => (Math.abs(n) < 0.005 ? 0 : n).toFixed(2).replace('.', ',').replace('-', '−');
 
   // Oben: f(x)
@@ -145,6 +207,7 @@ function render() {
     }
     for (const s of slopes) miniTangent(s.x, s.m);
     if (help.tangent) drawTangent(fmt);
+    else $('#tangentBadge').hidden = true;
   }
 
   // Unten: f′(x)
@@ -183,15 +246,14 @@ function render() {
 function miniTangent(x, m) {
   const y = state.f(x);
   if (!Number.isFinite(y)) return;
-  const ux = top.w / (state.view.xMax - state.view.xMin), uy = top.h / (state.view.yMax - state.view.yMin);
-  const n = Math.hypot(ux, m * uy), L = 26;
+  const n = Math.hypot(1, m), L = 26;
   const X = top.px(x), Y = top.py(y);
   const { ctx } = top;
   ctx.save();
   ctx.strokeStyle = COLORS.dot; ctx.lineWidth = 2; ctx.lineCap = 'round'; ctx.globalAlpha = 0.85;
   ctx.beginPath();
-  ctx.moveTo(X - (ux / n) * L, Y + ((m * uy) / n) * L);
-  ctx.lineTo(X + (ux / n) * L, Y - ((m * uy) / n) * L);
+  ctx.moveTo(X - L / n, Y + (m * L) / n);
+  ctx.lineTo(X + L / n, Y - (m * L) / n);
   ctx.stroke();
   ctx.restore();
   top.dashedV(x, Y, top.h, COLORS.dot, 0.3);
@@ -208,24 +270,22 @@ function drawTangent(fmt) {
   $('#tM').textContent = fmt(m);
 
   const { ctx } = top;
+  const u = top.w / (state.view.xMax - state.view.xMin);
   top.dashedV(x0, top.py(y0), top.h, COLORS.tangent, 0.4);
 
   // Tangente mit fester Bildschirmlänge
-  const unitX = top.w / (state.view.xMax - state.view.xMin);
-  const unitY = top.h / (state.view.yMax - state.view.yMin);
   const len = Math.min(170, top.w * 0.22);
-  const dirX = unitX, dirY = -m * unitY;
-  const n = Math.hypot(dirX, dirY);
+  const n = Math.hypot(1, m);
   const X = top.px(x0), Y = top.py(y0);
   ctx.save();
   ctx.strokeStyle = COLORS.tangent; ctx.lineWidth = 2.4; ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.moveTo(X - (dirX / n) * len, Y - (dirY / n) * len);
-  ctx.lineTo(X + (dirX / n) * len, Y + (dirY / n) * len);
+  ctx.moveTo(X - len / n, Y + (m * len) / n);
+  ctx.lineTo(X + len / n, Y - (m * len) / n);
   ctx.stroke();
 
-  // Steigungsdreieck
-  if (Math.abs(m) * unitY < top.h * 0.8) {
+  // Steigungsdreieck (1 nach rechts, m nach oben/unten)
+  if (Math.abs(m) * u < top.h * 0.8 && u > 18) {
     ctx.lineWidth = 1.5; ctx.setLineDash([3, 3]); ctx.globalAlpha = 0.8;
     ctx.beginPath();
     ctx.moveTo(X, Y);
@@ -239,54 +299,158 @@ function drawTangent(fmt) {
   top.point(x0, y0, COLORS.tangent, 6);
 }
 
-// ---------- Zeichnen & Interaktion ----------
-function clampX(x) { return Math.max(state.view.xMin, Math.min(state.view.xMax, x)); }
-
-function localPoint(plane, e) {
-  const r = plane.canvas.getBoundingClientRect();
-  return plane.toMath(e.clientX - r.left, e.clientY - r.top);
-}
-
-// Oben: Tangentenpunkt verschieben
-let dragTangent = false;
-top.canvas.addEventListener('pointerdown', (e) => {
-  if (!state.help.tangent || e.button > 0) return;
-  dragTangent = true;
-  top.canvas.setPointerCapture(e.pointerId);
-  state.tangentX = clampX(localPoint(top, e).x);
-  requestRender();
-});
-top.canvas.addEventListener('pointermove', (e) => {
-  if (!dragTangent) return;
-  state.tangentX = clampX(localPoint(top, e).x);
-  requestRender();
-});
-const stopTangent = () => { dragTangent = false; };
-top.canvas.addEventListener('pointerup', stopTangent);
-top.canvas.addEventListener('pointercancel', stopTangent);
-
-// Unten: zeichnen
-let stroke = null, activePointer = null;
-
-function eraseAt(p) {
-  const tx = (state.view.xMax - state.view.xMin) * 0.025;
-  const ty = (state.view.yMax - state.view.yMin) * 0.04;
-  const near = (q) => Math.abs(q.x - p.x) < tx && Math.abs(q.y - p.y) < ty;
-  const before = state.strokes.length + state.zeros.length + state.dots.length;
-  state.strokes = state.strokes.filter((s) => !s.some(near));
-  state.zeros = state.zeros.filter((z) => !near({ x: z.x, y: 0 }));
-  state.dots = state.dots.filter((d) => !near(d));
-  if (state.strokes.length + state.zeros.length + state.dots.length !== before) {
-    state.history = state.history.filter((h) => (h.type === 'stroke' ? state.strokes.includes(h.ref) : h.type === 'zero' ? state.zeros.includes(h.ref) : state.dots.includes(h.ref)));
-    requestRender();
-  }
-}
-
+// ---------- Eingaben ----------
 function localPx(plane, e) {
   const r = plane.canvas.getBoundingClientRect();
   return { x: e.clientX - r.left, y: e.clientY - r.top };
 }
 const toMath = (q) => bottom.toMath(q.x, q.y);
+
+// --- Zwei-Finger-Zoom / Verschieben und Verschieben mit Maus ---
+const touches = new Map();             // pointerId → { x, y, plane }
+let gesture = null;                    // laufende Zwei-Finger-Geste
+let panDrag = null;                    // Verschieben mit Maus (Mittelklick oder Leertaste)
+let spaceDown = false;
+const lockedPlanes = new Set();        // nach einer Geste: restliche Finger ignorieren
+
+function touchesOn(plane) { return [...touches.values()].filter((t) => t.plane === plane); }
+
+function startGesture(plane) {
+  const [a, b] = touchesOn(plane);
+  const r = plane.canvas.getBoundingClientRect();
+  const mid = { x: (a.x + b.x) / 2 - r.left, y: (a.y + b.y) / 2 - r.top };
+  gesture = { plane, dist0: Math.hypot(a.x - b.x, a.y - b.y) || 1, zoom0: state.cam.zoom, anchor: plane.toMath(mid.x, mid.y) };
+  lockedPlanes.add(plane);
+}
+
+function updateGesture() {
+  const { plane } = gesture;
+  const [a, b] = touchesOn(plane);
+  if (!a || !b) return;
+  const r = plane.canvas.getBoundingClientRect();
+  const { w, h } = paneSize();
+  const mid = { x: (a.x + b.x) / 2 - r.left, y: (a.y + b.y) / 2 - r.top };
+  const zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, gesture.zoom0 * (Math.hypot(a.x - b.x, a.y - b.y) / gesture.dist0)));
+  const u = baseUnit(w, h) * zoom;
+  state.cam = { zoom, cx: gesture.anchor.x - (mid.x - w / 2) / u, cy: gesture.anchor.y + (mid.y - h / 2) / u };
+  requestRender();
+}
+
+function installNavigation(plane, cancelSingle) {
+  plane.canvas.addEventListener('pointerdown', (e) => {
+    // Maus: verschieben mit Mittelklick oder Leertaste
+    if (e.pointerType === 'mouse' && (e.button === 1 || (e.button === 0 && spaceDown))) {
+      e.preventDefault();
+      panDrag = { id: e.pointerId, x: e.clientX, y: e.clientY };
+      plane.canvas.setPointerCapture(e.pointerId);
+      plane.canvas.style.cursor = 'grabbing';
+      e.stopImmediatePropagation();
+      return;
+    }
+    if (e.pointerType !== 'touch') return;
+    touches.set(e.pointerId, { x: e.clientX, y: e.clientY, plane });
+    const n = touchesOn(plane).length;
+    if (n === 2) { cancelSingle(); startGesture(plane); }
+    if (n >= 2 || lockedPlanes.has(plane)) e.stopImmediatePropagation();
+  });
+  plane.canvas.addEventListener('pointermove', (e) => {
+    if (panDrag && e.pointerId === panDrag.id) {
+      panBy(e.clientX - panDrag.x, e.clientY - panDrag.y);
+      panDrag.x = e.clientX; panDrag.y = e.clientY;
+      e.stopImmediatePropagation();
+      return;
+    }
+    const t = touches.get(e.pointerId);
+    if (!t) return;
+    t.x = e.clientX; t.y = e.clientY;
+    if (gesture?.plane === plane) { updateGesture(); e.stopImmediatePropagation(); }
+    else if (lockedPlanes.has(plane)) e.stopImmediatePropagation();
+  });
+  const end = (e) => {
+    if (panDrag && e.pointerId === panDrag.id) {
+      panDrag = null;
+      plane.canvas.style.cursor = '';
+      e.stopImmediatePropagation();
+      return;
+    }
+    if (!touches.has(e.pointerId)) return;
+    touches.delete(e.pointerId);
+    const n = touchesOn(plane).length;
+    if (gesture?.plane === plane && n < 2) gesture = null;
+    if (lockedPlanes.has(plane)) {
+      if (n === 0) lockedPlanes.delete(plane);
+      e.stopImmediatePropagation();
+    }
+  };
+  plane.canvas.addEventListener('pointerup', end);
+  plane.canvas.addEventListener('pointercancel', end);
+}
+
+// --- Oben: Tangentenpunkt verschieben ---
+let dragTangent = false;
+installNavigation(top, () => { dragTangent = false; });
+
+top.canvas.addEventListener('pointerdown', (e) => {
+  if (e.button > 0) return;
+  if (!state.help.tangent) {
+    // ohne Tangente: oben ziehen = verschieben
+    panDrag = { id: e.pointerId, x: e.clientX, y: e.clientY };
+    top.canvas.setPointerCapture(e.pointerId);
+    return;
+  }
+  dragTangent = true;
+  top.canvas.setPointerCapture(e.pointerId);
+  state.tangentX = Math.max(state.view.xMin, Math.min(state.view.xMax, localPoint(top, e).x));
+  requestRender();
+});
+top.canvas.addEventListener('pointermove', (e) => {
+  if (panDrag && e.pointerId === panDrag.id) {
+    panBy(e.clientX - panDrag.x, e.clientY - panDrag.y);
+    panDrag.x = e.clientX; panDrag.y = e.clientY;
+    return;
+  }
+  if (!dragTangent) return;
+  state.tangentX = Math.max(state.view.xMin, Math.min(state.view.xMax, localPoint(top, e).x));
+  requestRender();
+});
+const stopTop = (e) => { dragTangent = false; if (panDrag && e.pointerId === panDrag.id) panDrag = null; };
+top.canvas.addEventListener('pointerup', stopTop);
+top.canvas.addEventListener('pointercancel', stopTop);
+
+function localPoint(plane, e) {
+  const q = localPx(plane, e);
+  return plane.toMath(q.x, q.y);
+}
+
+// --- Unten: zeichnen ---
+let stroke = null, activePointer = null;
+let mode = null;     // 'pen' | 'straight' | 'erase' | 'move' | 'rotate'
+let rulerSide = 0, rulerGrab = null, lineStart = null;
+
+function cancelDrawing() {
+  if (stroke && (mode === 'pen' || mode === 'straight')) {
+    const i = state.strokes.indexOf(stroke);
+    if (i >= 0) state.strokes.splice(i, 1);
+    state.history = state.history.filter((h) => h.ref !== stroke);
+  }
+  ruler.rotating = false;
+  mode = null; stroke = null; activePointer = null; lineStart = null;
+  requestRender();
+}
+installNavigation(bottom, cancelDrawing);
+
+function eraseAt(q) {
+  const R = 16;
+  const near = (x, y) => Math.abs(bottom.px(x) - q.x) < R && Math.abs(bottom.py(y) - q.y) < R;
+  const before = state.strokes.length + state.zeros.length + state.dots.length;
+  state.strokes = state.strokes.filter((s) => !s.some((p) => near(p.x, p.y)));
+  state.zeros = state.zeros.filter((z) => !near(z.x, 0));
+  state.dots = state.dots.filter((d) => !near(d.x, d.y));
+  if (state.strokes.length + state.zeros.length + state.dots.length !== before) {
+    state.history = state.history.filter((h) => (h.type === 'stroke' ? state.strokes.includes(h.ref) : h.type === 'zero' ? state.zeros.includes(h.ref) : state.dots.includes(h.ref)));
+    drawingChanged();
+  }
+}
 
 // Strecke: Endpunkte am Raster (½-Schritte), an Punkten und waagerecht einrasten
 function snapPoint(q, start) {
@@ -307,9 +471,6 @@ function densify(a, b) {
   const n = Math.max(2, Math.ceil(Math.hypot(bottom.px(b.x) - bottom.px(a.x), bottom.py(b.y) - bottom.py(a.y)) / 4));
   return Array.from({ length: n + 1 }, (_, k) => ({ x: a.x + ((b.x - a.x) * k) / n, y: a.y + ((b.y - a.y) * k) / n }));
 }
-
-let mode = null;     // 'pen' | 'straight' | 'erase' | 'move' | 'rotate'
-let rulerSide = 0, rulerGrab = null, lineStart = null;
 
 bottom.canvas.addEventListener('pointerdown', (e) => {
   if (e.pointerType === 'pen') state.penSeen = true;
@@ -347,13 +508,15 @@ bottom.canvas.addEventListener('pointerdown', (e) => {
     const z = { x: p.x };
     state.zeros.push(z);
     state.history.push({ type: 'zero', ref: z });
+    drawingChanged();
   } else if (state.tool === 'dot') {
     const d = snapPoint(q);
     state.dots.push(d);
     state.history.push({ type: 'dot', ref: d });
+    drawingChanged();
   } else if (state.tool === 'eraser') {
     mode = 'erase';
-    eraseAt(p);
+    eraseAt(q);
   }
   if (stroke) {
     state.strokes.push(stroke);
@@ -364,11 +527,10 @@ bottom.canvas.addEventListener('pointerdown', (e) => {
 
 bottom.canvas.addEventListener('pointermove', (e) => {
   if (e.pointerId !== activePointer) {
-    // Mauszeiger passend zum Lineal
-    if (activePointer === null && e.pointerType === 'mouse') {
+    if (activePointer === null && e.pointerType === 'mouse' && !panDrag) {
       const q = localPx(bottom, e);
       const hit = ruler.hit(ruler.frame(bottom.w, bottom.h), q.x, q.y);
-      bottom.canvas.style.cursor = hit === 'knob' ? 'alias' : hit === 'body' ? 'grab' : '';
+      bottom.canvas.style.cursor = spaceDown ? 'grab' : hit === 'knob' ? 'alias' : hit === 'body' ? 'grab' : '';
     }
     return;
   }
@@ -383,14 +545,13 @@ bottom.canvas.addEventListener('pointermove', (e) => {
     stroke[1] = rulerSide ? toMath(ruler.project(f, q.x, q.y, rulerSide)) : snapPoint(q, lineStart);
   } else if (mode === 'pen') {
     const events = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
-    const minD = (state.view.xMax - state.view.xMin) / 600;
     for (const ev of events) {
-      const p = toMath(localPx(bottom, ev));
+      const c = localPx(bottom, ev);
       const last = stroke[stroke.length - 1];
-      if (Math.hypot(p.x - last.x, p.y - last.y) > minD) stroke.push(p);
+      if (Math.hypot(c.x - bottom.px(last.x), c.y - bottom.py(last.y)) > 1.5) stroke.push(toMath(c));
     }
   } else if (mode === 'erase') {
-    eraseAt(toMath(q));
+    eraseAt(q);
   } else return;
   requestRender();
 });
@@ -404,8 +565,10 @@ const endDraw = (e) => {
     else stroke.splice(0, 2, ...densify(a, b));
   }
   if (mode === 'move') bottom.canvas.style.cursor = '';
+  const drew = mode === 'pen' || mode === 'straight';
   ruler.rotating = false;
   mode = null; stroke = null; activePointer = null; lineStart = null;
+  if (drew) drawingChanged();
   requestRender();
 };
 bottom.canvas.addEventListener('pointerup', endDraw);
@@ -415,74 +578,99 @@ bottom.canvas.addEventListener('pointercancel', endDraw);
 for (const plane of [top, bottom]) {
   plane.canvas.addEventListener('wheel', (e) => {
     e.preventDefault();
-    if (plane === bottom) {
-      const q = localPx(bottom, e);
-      if (ruler.hit(ruler.frame(bottom.w, bottom.h), q.x, q.y)) {
-        ruler.rotateBy((Math.sign(e.deltaY) * Math.PI) / 180);
-        requestRender();
-        return;
-      }
+    const q = localPx(plane, e);
+    if (plane === bottom && ruler.hit(ruler.frame(bottom.w, bottom.h), q.x, q.y)) {
+      ruler.rotateBy((Math.sign(e.deltaY) * Math.PI) / 180);
+      requestRender();
+      return;
     }
-    const p = localPoint(plane, e);
-    zoom(e.deltaY > 0 ? 1.12 : 1 / 1.12, p.x, p.y);
+    // Touchpad: zwei Finger schieben = verschieben, Strg (Pinch) = zoomen
+    if (!e.ctrlKey && Math.abs(e.deltaX) > Math.abs(e.deltaY) * 0.5 && e.deltaMode === 0 && Math.abs(e.deltaX) > 0) {
+      panBy(-e.deltaX, -e.deltaY);
+      return;
+    }
+    const k = e.ctrlKey ? Math.exp(e.deltaY * 0.01) : e.deltaY > 0 ? 1.12 : 1 / 1.12;
+    zoomAt(k, plane, q);
   }, { passive: false });
 }
 
-function zoom(factor, cx, cy) {
-  const v = state.view;
-  cx ??= (v.xMin + v.xMax) / 2;
-  cy ??= (v.yMin + v.yMax) / 2;
-  const w = (v.xMax - v.xMin) * factor, h = (v.yMax - v.yMin) * factor;
-  if (w < 1 || w > 80) return;
-  const rx = (cx - v.xMin) / (v.xMax - v.xMin), ry = (cy - v.yMin) / (v.yMax - v.yMin);
-  v.xMin = cx - rx * w; v.xMax = v.xMin + w;
-  v.yMin = cy - ry * h; v.yMax = v.yMin + h;
-  state.tangentX = clampX(state.tangentX);
-  reanalyze();
-}
-function resetView() {
-  Object.assign(state.view, DEFAULT_VIEW);
-  reanalyze();
+// ---------- Prüfen ----------
+// Abstand senkrecht zur echten Kurve (in Einheiten) – fair auch an steilen Stellen
+function curveDistance(p) {
+  const t = state.fp(p.x);
+  if (!Number.isFinite(t)) return null;
+  const h = 1e-3;
+  const s = (state.fp(p.x + h) - state.fp(p.x - h)) / (2 * h);
+  return { d: Math.abs(p.y - t) / Math.sqrt(1 + (Number.isFinite(s) ? s * s : 0)), above: p.y > t };
 }
 
-// ---------- Prüfen ----------
-function check() {
-  const pts = state.strokes.flat();
-  if (pts.length < 8) {
-    showToast('Zeichne zuerst f′(x) ins untere Feld.', 'warn');
-    return;
-  }
-  setSolution(true);
+function evaluateDrawing() {
   const { xMin, xMax, yMin, yMax } = state.view;
-  const tol = (yMax - yMin) * 0.08;
-  let hits = 0, valid = 0, err = 0;
-  const bins = new Array(40).fill(false);
-  for (const p of pts) {
-    if (p.x < xMin || p.x > xMax) continue;
-    const t = state.fp(p.x);
-    if (!Number.isFinite(t)) continue;
-    const d = Math.abs(p.y - t);
-    valid++; err += d;
-    if (d <= tol) hits++;
-    // Abdeckung nur zählen, wo die echte Ableitung sichtbar ist oder getroffen wurde
-    bins[Math.min(39, Math.floor(((p.x - xMin) / (xMax - xMin)) * 40))] = true;
+  const TOL = 0.35;
+  const all = [];
+  for (const s of state.strokes) {
+    s.ok = s.map((p) => {
+      const r = curveDistance(p);
+      if (!r || p.x < xMin || p.x > xMax) return true;
+      all.push({ x: p.x, ok: r.d <= TOL, above: r.above });
+      return r.d <= TOL;
+    });
+  }
+  if (all.length < 8) return null;
+  const hits = all.filter((p) => p.ok).length;
+  const rate = Math.round((hits / all.length) * 100);
+
+  // Abdeckung: im Kernbereich (Mitte ± 5 Einheiten), dort wo f′ sichtbar ist
+  const half = Math.min((xMax - xMin) / 2, 5 / Math.max(1, state.cam.zoom));
+  const a = Math.max(xMin, state.cam.cx - half), b = Math.min(xMax, state.cam.cx + half);
+  const B = 40, bins = new Array(B).fill(false);
+  for (const p of all) {
+    const k = Math.floor(((p.x - a) / (b - a)) * B);
+    if (k >= 0 && k < B) bins[k] = true;
   }
   let needed = 0, covered = 0;
-  for (let i = 0; i < 40; i++) {
-    const t = state.fp(xMin + ((i + 0.5) / 40) * (xMax - xMin));
+  for (let i = 0; i < B; i++) {
+    const t = state.fp(a + ((i + 0.5) / B) * (b - a));
     if (Number.isFinite(t) && t >= yMin && t <= yMax) { needed++; if (bins[i]) covered++; }
   }
-  const rate = valid ? Math.round((hits / valid) * 100) : 0;
   const cov = needed ? Math.round((covered / needed) * 100) : 100;
 
-  const targets = state.features.extrema.map((e) => e.x);
-  const zTol = (xMax - xMin) * 0.03;
-  const okZeros = targets.filter((x) => state.zeros.some((z) => Math.abs(z.x - x) < zTol)).length;
+  // längster Abschnitt, der daneben liegt
+  all.sort((a, b) => a.x - b.x);
+  let best = null, run = null;
+  for (const p of all) {
+    if (!p.ok && run && run.above === p.above) { run.b = p.x; run.n++; }
+    else if (!p.ok) run = { a: p.x, b: p.x, above: p.above, n: 1 };
+    else run = null;
+    if (run && (!best || run.b - run.a > best.b - best.a)) best = { ...run };
+  }
+  const r2 = (v) => String(Math.round(v * 2) / 2).replace('.', ',').replace('-', '−');
+  let hint = '';
+  if (best && best.n >= 3) {
+    hint = Math.abs(best.b - best.a) < 0.5
+      ? `Bei x ≈ ${r2(best.a)} liegt deine Kurve zu ${best.above ? 'hoch' : 'tief'}.`
+      : `Zwischen x ≈ ${r2(best.a)} und ${r2(best.b)} liegt deine Kurve zu ${best.above ? 'hoch' : 'tief'}.`;
+  } else if (cov < 80) hint = 'Zeichne f′ weiter nach links und rechts.';
 
-  const parts = [`<b>${rate} %</b> getroffen`, `<b>${cov} %</b> abgedeckt`];
-  if (state.zeros.length || targets.length) parts.push(`Nullstellen <b>${okZeros}/${targets.length}</b>`);
-  const score = Math.min(rate, cov);
-  showToast(parts.join('<span class="sep"></span>'), score >= 80 ? 'good' : score >= 50 ? 'mid' : 'bad');
+  return { rate, cov, score: Math.min(rate, cov), hint };
+}
+
+function check() {
+  const r = evaluateDrawing();
+  if (!r) { showToast('Zeichne zuerst f′(x) ins untere Feld.', 'warn'); return; }
+  const tone = r.score >= 80 ? 'good' : r.score >= 50 ? 'mid' : 'bad';
+  let extra = '';
+  // Serie: zählt nur, wenn vorher keine Lösung angesehen wurde
+  if (!state.peeked && state.scoredExpr !== state.expr) {
+    state.scoredExpr = state.expr;
+    if (r.score >= 80) { state.streak++; extra = `<div class="hint good">Serie: ${state.streak} in Folge richtig</div>`; }
+    else if (state.streak) { state.streak = 0; extra = '<div class="hint">Serie beendet – neue Funktion, neuer Versuch.</div>'; }
+    syncStreak();
+    persist();
+  }
+  showToast(`<span><b>${r.rate} %</b> passt</span><span class="sep"></span><span><b>${r.cov} %</b> abgedeckt</span>`
+    + (r.hint ? `<div class="hint">${r.hint}</div>` : '') + extra, tone);
+  setSolution(true);
 }
 
 let toastTimer = 0;
@@ -495,9 +683,16 @@ function showToast(html, tone) {
 }
 function hideToast() { $('#toast').hidden = true; }
 
+function syncStreak() {
+  const el = $('#streak');
+  el.hidden = state.streak < 1;
+  $('#streakNum').textContent = state.streak;
+}
+
 // ---------- Bedienelemente ----------
 function setSolution(on) {
   state.solution = on;
+  if (on) state.peeked = true;
   syncSolutionBtn();
   requestRender();
 }
@@ -509,20 +704,24 @@ function syncSolutionBtn() {
   b.querySelector('.ic').outerHTML = icon(on ? 'eyeOff' : 'eye');
 }
 
-// ---------- Lösungsweg ----------
+// ---------- Lösungsweg zum Mitmachen ----------
 function buildGuide() {
-  state.steps = buildSteps({ f: state.f, fp: state.fp, features: state.features, view: state.view, segments: monotonySegments() });
+  state.steps = buildSteps({ fp: state.fp, features: state.features, view: state.view, segments: monotonySegments() });
 }
 
 function openGuide() {
   if (!state.f) return;
   hideToast();
+  state.peeked = true;
+  state.revealed = new Set();
+  state.solved = new Set();
+  state.signs = {};
+  state.curveOk = false;
   buildGuide();
-  state.guide = 0;
   $('#guide').hidden = false;
-  renderGuide();
+  $('#guide').classList.remove('min');
+  setStep(0);
   syncSolutionBtn();
-  requestRender();
 }
 
 function closeGuide(keepCurve = false) {
@@ -535,23 +734,123 @@ function closeGuide(keepCurve = false) {
 }
 
 function setStep(i) {
+  // Weitergehen deckt den bisherigen Schritt auf
+  if (state.guide >= 0 && i > state.guide) for (let k = 0; k < i; k++) state.revealed.add(k);
   state.guide = Math.max(0, Math.min(state.steps.length - 1, i));
+  const step = state.steps[state.guide];
+  if (step.type === 'info') state.revealed.add(state.guide);
+  if (step.tool && step.type !== 'info') setTool(step.tool);
+  if (step.tangent && !state.help.tangent) { state.help.tangent = true; syncHelp(); }
+  evaluateStep();
   renderGuide();
   requestRender();
+}
+
+// Prüft die aktuelle Aufgabe anhand der Zeichnung
+function evaluateStep() {
+  const i = state.guide, step = state.steps[i];
+  if (!step) return null;
+  const R = 15;
+  let res = { done: false, text: '' };
+  if (step.type === 'info') res = { done: true };
+  else if (step.type === 'zeros') {
+    const near = (z, t) => Math.abs(bottom.px(z.x) - bottom.px(t.x)) < R;
+    const found = step.targets.filter((t) => state.zeros.some((z) => near(z, t))).length;
+    const extra = state.zeros.filter((z) => !step.targets.some((t) => near(z, t))).length;
+    const n = step.targets.length;
+    res.done = found === n && extra === 0;
+    res.text = res.done ? `Richtig – ${n === 1 ? 'die Nullstelle stimmt' : `alle ${n} Nullstellen stimmen`}.`
+      : !state.zeros.length ? `Noch kein ✕ gesetzt (${n} gesucht).`
+      : `${found} von ${n} gefunden${extra ? ` · ${extra === 1 ? 'ein ✕ liegt' : `${extra} ✕ liegen`} daneben` : ''}.`;
+  } else if (step.type === 'points') {
+    const u = bottom.w / (state.view.xMax - state.view.xMin);
+    const yTol = (t) => Math.max(14, u * (0.3 + 0.08 * Math.abs(t.y)));
+    const near = (d, t) => (t.x === null || Math.abs(bottom.px(d.x) - bottom.px(t.x)) < 18) && Math.abs(bottom.py(d.y) - bottom.py(t.y)) < yTol(t);
+    const found = step.targets.filter((t) => state.dots.some((d) => near(d, t))).length;
+    const n = step.targets.length;
+    res.done = found === n;
+    res.text = res.done ? `Richtig – ${n === 1 ? 'der Punkt passt' : `alle ${n} Punkte passen`}.`
+      : !state.dots.length ? `Noch kein Punkt gesetzt (${n} gesucht).`
+      : `${found} von ${n} Punkten passen.`;
+  } else if (step.type === 'signs') {
+    const ok = step.rows.every((r, k) => state.signs[k] === r.answer);
+    res.done = ok;
+  } else if (step.type === 'curve') {
+    res.done = state.curveOk;
+  }
+  if (res.done && !state.solved.has(i)) {
+    state.solved.add(i);
+    state.revealed.add(i);
+  }
+  step.status = res;
+  return res;
+}
+
+function drawingChanged() {
+  if (state.guide >= 0) {
+    const before = state.solved.has(state.guide);
+    evaluateStep();
+    renderGuide();
+    if (!before && state.solved.has(state.guide)) requestRender();
+  }
 }
 
 function renderGuide() {
   const i = state.guide, n = state.steps.length, step = state.steps[i];
   if (!step) return;
+  const done = state.solved.has(i), shown = state.revealed.has(i);
   $('#guideCount').textContent = `Schritt ${i + 1} von ${n}`;
   $('#guideBar').innerHTML = state.steps.map((_, k) =>
-    `<button class="${k < i ? 'done' : k === i ? 'cur' : ''}" data-step="${k}" aria-label="Schritt ${k + 1}"></button>`).join('');
+    `<button class="${state.solved.has(k) ? 'ok' : k < i ? 'done' : k === i ? 'cur' : ''}${k === i ? ' here' : ''}" data-step="${k}" aria-label="Schritt ${k + 1}"></button>`).join('');
   $('#guideTitle').textContent = step.title;
-  $('#guideBody').innerHTML = step.html;
+
+  let html = step.type === 'info' ? '' : step.task;
+  if (step.type === 'signs') {
+    html += '<div class="signs">' + step.rows.map((r, k) => {
+      const a = state.signs[k];
+      const cls = (v) => (a === v ? (v === r.answer ? 'pick right' : 'pick wrong') : shown && v === r.answer ? 'right ghost' : '');
+      return `<div class="sign-row"><span>${r.label}</span>
+        <div class="sign-btns">
+          <button class="${cls('up')}" data-sign="${k}" data-v="up">f′ oben <b>+</b></button>
+          <button class="${cls('down')}" data-sign="${k}" data-v="down">f′ unten <b>−</b></button>
+        </div></div>`;
+    }).join('') + '</div>';
+  }
+  if (step.type === 'curve' && !done) {
+    html += `<button id="guideCheck" class="guide-check">${icon('check')}<span>Meine Kurve prüfen</span></button>`;
+  }
+  const st = step.status || {};
+  if (step.type !== 'info' && step.type !== 'signs' && st.text) {
+    html += `<div class="status ${done ? 'ok' : ''}">${done ? icon('check') : ''}<span>${st.text}</span></div>`;
+  }
+  if (step.type === 'signs' && done) html += `<div class="status ok">${icon('check')}<span>Richtig.</span></div>`;
+  if (shown) html += `<div class="solution">${step.solution}</div>`;
+  else html += '<button id="guideReveal" class="guide-reveal">Lösung zu diesem Schritt zeigen</button>';
+  $('#guideBody').innerHTML = html;
+
   $('#guidePrev').disabled = i === 0;
   const next = $('#guideNext');
   next.textContent = i === n - 1 ? 'Fertig' : 'Weiter';
   next.classList.toggle('finish', i === n - 1);
+}
+
+function revealStep() {
+  state.revealed.add(state.guide);
+  renderGuide();
+  requestRender();
+}
+
+function guideCheckCurve() {
+  const r = evaluateDrawing();
+  if (!r) { showToast('Zeichne zuerst die Kurve ins untere Feld.', 'warn'); return; }
+  const tone = r.score >= 75 ? 'good' : r.score >= 50 ? 'mid' : 'bad';
+  showToast(`<span><b>${r.rate} %</b> passt</span><span class="sep"></span><span><b>${r.cov} %</b> abgedeckt</span>`
+    + (r.hint ? `<div class="hint">${r.hint}</div>` : ''), tone);
+  const step = state.steps[state.guide];
+  if (r.score >= 75) { state.curveOk = true; evaluateStep(); }
+  else step.status = { text: r.hint || 'Noch nicht ganz – die roten Stellen passen nicht.' };
+  renderGuide();
+  requestRender();
 }
 
 function toggleGuide() {
@@ -590,12 +889,14 @@ function undo() {
   const i = list.indexOf(last.ref);
   if (i >= 0) list.splice(i, 1);
   hideToast();
+  drawingChanged();
   requestRender();
 }
 
 function clearDrawing() {
   state.strokes = []; state.zeros = []; state.dots = []; state.history = [];
   hideToast();
+  drawingChanged();
   requestRender();
 }
 
@@ -625,12 +926,16 @@ function openPopover(open = pop.hidden) {
 function buildPopover() {
   $('#presetGrid').innerHTML = PRESETS.map((p, i) =>
     `<button class="preset" data-preset="${i}"><span class="preset-name">${p.label}</span><span class="preset-expr">${prettyHTML(p.expr)}</span></button>`).join('');
+  $('#levelChips').innerHTML = Object.entries(LEVELS).map(([id, l]) =>
+    `<button class="level" data-level="${id}"><span>${l.label}</span><small>${l.hint}</small></button>`).join('');
   $('#catChips').innerHTML = CATEGORIES.map((c) =>
     `<button class="chip" data-cat="${c.id}">${c.label}</button>`).join('');
   syncChips();
 }
 function syncChips() {
   $$('[data-cat]').forEach((b) => b.classList.toggle('active', state.categories.includes(b.dataset.cat)));
+  const same = (a, b) => a.length === b.length && a.every((x) => b.includes(x));
+  $$('[data-level]').forEach((b) => b.classList.toggle('active', same(LEVELS[b.dataset.level].cats, state.categories)));
 }
 
 async function share() {
@@ -669,6 +974,7 @@ function bind() {
   $('#fnPill').addEventListener('click', () => openPopover());
   $('#btnSolution').addEventListener('click', toggleGuide);
   $('#guideClose').addEventListener('click', () => closeGuide(false));
+  $('#guideMin').addEventListener('click', () => $('#guide').classList.toggle('min'));
   $('#guidePrev').addEventListener('click', () => setStep(state.guide - 1));
   $('#guideNext').addEventListener('click', () => {
     if (state.guide >= state.steps.length - 1) closeGuide(true);
@@ -677,6 +983,17 @@ function bind() {
   $('#guideBar').addEventListener('click', (e) => {
     const b = e.target.closest('[data-step]');
     if (b) setStep(+b.dataset.step);
+  });
+  $('#guideBody').addEventListener('click', (e) => {
+    if (e.target.closest('#guideReveal')) { revealStep(); return; }
+    if (e.target.closest('#guideCheck')) { guideCheckCurve(); return; }
+    const s = e.target.closest('[data-sign]');
+    if (s) {
+      state.signs[+s.dataset.sign] = s.dataset.v;
+      evaluateStep();
+      renderGuide();
+      requestRender();
+    }
   });
   $('#btnShare').addEventListener('click', share);
   $('#btnFullscreen').addEventListener('click', toggleFullscreen);
@@ -691,6 +1008,13 @@ function bind() {
     if (!b) return;
     setFunction(PRESETS[+b.dataset.preset].expr);
     openPopover(false);
+  });
+  $('#levelChips').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-level]');
+    if (!b) return;
+    state.categories = [...LEVELS[b.dataset.level].cats];
+    syncChips();
+    persist();
   });
   $('#catChips').addEventListener('click', (e) => {
     const b = e.target.closest('[data-cat]');
@@ -717,7 +1041,7 @@ function bind() {
   $('#btnRuler').addEventListener('click', toggleRuler);
   $('#btnUndo').addEventListener('click', undo);
   $('#btnClear').addEventListener('click', clearDrawing);
-  $('#btnCheck').addEventListener('click', check);
+  $('#btnCheck').addEventListener('click', () => (state.guide >= 0 && state.steps[state.guide]?.type === 'curve' ? guideCheckCurve() : check()));
   $('#toastClose').addEventListener('click', hideToast);
   $('#btnZoomIn').addEventListener('click', () => zoom(0.8));
   $('#btnZoomOut').addEventListener('click', () => zoom(1.25));
@@ -725,6 +1049,7 @@ function bind() {
 
   document.addEventListener('keydown', (e) => {
     const typing = e.target.closest('input, textarea');
+    if (e.key === ' ' && !typing) { spaceDown = true; e.preventDefault(); return; }
     if (e.key === 'Escape') { openPopover(false); hideToast(); closeGuide(false); if (typing) e.target.blur(); return; }
     if (typing) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); undo(); return; }
@@ -734,7 +1059,7 @@ function bind() {
       l: toggleGuide,
       ArrowRight: () => state.guide >= 0 && $('#guideNext').click(),
       ArrowLeft: () => state.guide >= 0 && setStep(state.guide - 1),
-      p: check,
+      p: () => $('#btnCheck').click(),
       f: () => openPopover(),
       t: () => { state.help.tangent = !state.help.tangent; syncHelp(); },
       1: () => setTool('pen'), 2: () => setTool('line'), 3: () => setTool('zero'), 4: () => setTool('dot'), 5: () => setTool('eraser'),
@@ -745,6 +1070,8 @@ function bind() {
     const fn = map[e.key] || map[e.key.toLowerCase()];
     if (fn) { e.preventDefault(); fn(); }
   });
+  document.addEventListener('keyup', (e) => { if (e.key === ' ') spaceDown = false; });
+  window.addEventListener('blur', () => { spaceDown = false; });
 
   new ResizeObserver(requestRender).observe($('#workspace'));
 }
@@ -756,6 +1083,7 @@ buildPopover();
 bind();
 setTool('pen');
 syncHelp();
+syncStreak();
 const fromUrl = new URLSearchParams(location.search).get('f');
 if (!(fromUrl && setFunction(fromUrl))) setFunction(saved.expr || DEFAULT_EXPR);
 document.fonts?.ready.then(requestRender);

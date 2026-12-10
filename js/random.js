@@ -177,6 +177,12 @@ export const CATEGORIES = [
   { id: 'exp', label: 'e-Funktion' },
 ];
 
+export const LEVELS = {
+  easy: { label: 'Leicht', hint: 'Gerade, Parabel', cats: ['linear', 'quadratic'] },
+  medium: { label: 'Mittel', hint: 'Grad 2–3, sin', cats: ['quadratic', 'cubic', 'trig'] },
+  hard: { label: 'Schwer', hint: 'Grad 3–4, e-Fkt.', cats: ['cubic', 'quartic', 'trig', 'exp'] },
+};
+
 export function randomFunction(categories, avoid) {
   const pool = categories.length ? categories : ['cubic'];
   for (let t = 0; t < 40; t++) {

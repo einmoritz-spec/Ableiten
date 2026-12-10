@@ -50,8 +50,9 @@ export class Plane {
 
   grid() {
     const { ctx, view: v, w, h } = this;
-    const sx = Plane.niceStep(w / (v.xMax - v.xMin), 90);
-    const sy = Plane.niceStep(h / (v.yMax - v.yMin), 30);
+    // gleiche Schrittweite auf beiden Achsen (Einheiten sind gleich groß)
+    const ppu = Math.min(w / (v.xMax - v.xMin), h / (v.yMax - v.yMin));
+    const sx = ppu >= 22 && ppu <= 160 ? 1 : Plane.niceStep(ppu, 24), sy = sx;
     const fine = (s) => s / (s >= 1 && Number.isInteger(s) && s % 2 === 0 ? 2 : s === 1 ? 2 : 5);
 
     // feines Raster
@@ -201,6 +202,26 @@ export class Plane {
     }
   }
 
+  // Nach dem Prüfen: Abschnitte grün (passt) bzw. rot (daneben)
+  checkedStroke(s, width = 3.4) {
+    const { ctx } = this;
+    ctx.save();
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.lineWidth = width;
+    let i = 0;
+    while (i < s.length - 1) {
+      const ok = s.ok[i];
+      let j = i;
+      while (j < s.length - 1 && s.ok[j] === ok) j++;
+      ctx.strokeStyle = ok ? '#16a34a' : '#e11d48';
+      ctx.beginPath();
+      ctx.moveTo(this.px(s[i].x), this.py(s[i].y));
+      for (let k = i + 1; k <= j; k++) ctx.lineTo(this.px(s[k].x), this.py(s[k].y));
+      ctx.stroke();
+      i = j;
+    }
+    ctx.restore();
+  }
+
   strokes(list, color = COLORS.ink, width = 3) {
     const { ctx } = this;
     ctx.save();
@@ -208,6 +229,7 @@ export class Plane {
     ctx.lineCap = 'round'; ctx.lineJoin = 'round';
     for (const s of list) {
       if (!s.length) continue;
+      if (s.ok && s.ok.length === s.length) { this.checkedStroke(s); continue; }
       ctx.beginPath();
       ctx.moveTo(this.px(s[0].x), this.py(s[0].y));
       if (s.length === 1) ctx.lineTo(this.px(s[0].x) + 0.1, this.py(s[0].y));

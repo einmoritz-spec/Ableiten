@@ -3,10 +3,6 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" id="vp" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <script>
-    // Handy: Desktop-Ansicht (1280 px), Zoomen möglich
-    if (Math.min(screen.width, screen.height) < 600) document.getElementById('vp').setAttribute('content', 'width=1280');
-  </script>
   <title>Grafisches Ableiten</title>
   <meta name="description" content="Grafisches Ableiten am Tablet und PC: f′(x) skizzieren, prüfen, mit Zufallsfunktionen üben." />
   <meta name="theme-color" content="#ffffff" />
@@ -36,6 +32,7 @@
         <svg class="ic chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
       </button>
       <button id="btnRandom" class="icon-btn accent" data-icon="shuffle" data-tip="random" aria-label="Zufallsfunktion"></button>
+      <span id="streak" class="streak" data-tip="streak" hidden><svg class="ic" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2c1 3.5 5 5.6 5 10.2A5 5 0 0 1 12 17a5 5 0 0 1-5-4.8c0-2 1-3.3 2-4.2.2 1.6 1 2.6 2 3 .1-3.2.3-6.2 1-9Z"/><path d="M8 19.5h8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span id="streakNum">0</span></span>
     </div>
 
     <div class="actions">
@@ -53,7 +50,9 @@
       <p id="fnError" class="fn-error" hidden></p>
       <div class="pop-title">Vorlagen</div>
       <div id="presetGrid" class="preset-grid"></div>
-      <div class="pop-title">Zufall aus</div>
+      <div class="pop-title">Stufe</div>
+      <div id="levelChips" class="levels"></div>
+      <div class="pop-title">Arten</div>
       <div class="random-row">
         <div id="catChips" class="chips"></div>
         <button id="btnPopRandom" class="icon-btn accent" data-icon="shuffle" aria-label="Neue Zufallsfunktion"></button>
@@ -116,7 +115,10 @@
   <aside id="guide" class="guide" aria-label="Lösungsweg" hidden>
     <div class="guide-head">
       <span id="guideCount" class="guide-count"></span>
-      <button id="guideClose" class="guide-x" data-icon="close" aria-label="Schließen"></button>
+      <div class="guide-head-btns">
+        <button id="guideMin" class="guide-x guide-min" data-icon="chevron" aria-label="Ein-/ausklappen"></button>
+        <button id="guideClose" class="guide-x" data-icon="close" aria-label="Schließen"></button>
+      </div>
     </div>
     <div id="guideBar" class="guide-bar"></div>
     <h2 id="guideTitle" class="guide-title"></h2>

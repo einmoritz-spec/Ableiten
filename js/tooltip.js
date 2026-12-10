@@ -4,6 +4,7 @@ const TIPS = {
   fn: { title: 'Funktion ändern', keys: ['F'] },
   random: { title: 'Neue Zufallsfunktion', keys: ['R'] },
   share: { title: 'Link teilen' },
+  streak: { title: 'Richtig in Folge (ohne Lösung anzusehen)' },
   fullscreen: { title: 'Vollbild' },
   solution: (ctx) => ({ title: ctx.solutionOn() ? 'Lösung schließen' : 'Lösungsweg Schritt für Schritt', keys: ['L'] }),
   zoomIn: { title: 'Hineinzoomen', keys: ['+'] },
