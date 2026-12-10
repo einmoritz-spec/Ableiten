@@ -5,7 +5,7 @@ const TIPS = {
   random: { title: 'Neue Zufallsfunktion', keys: ['R'] },
   share: { title: 'Link teilen' },
   fullscreen: { title: 'Vollbild' },
-  solution: (ctx) => ({ title: ctx.solutionOn() ? 'Lösung verbergen' : 'Lösung zeigen', keys: ['L'] }),
+  solution: (ctx) => ({ title: ctx.solutionOn() ? 'Lösung schließen' : 'Lösungsweg Schritt für Schritt', keys: ['L'] }),
   zoomIn: { title: 'Hineinzoomen', keys: ['+'] },
   zoomOut: { title: 'Herauszoomen', keys: ['−'] },
   zoomReset: { title: 'Ausschnitt zurücksetzen', keys: ['0'] },

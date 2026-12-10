@@ -5,6 +5,7 @@ import { Plane, COLORS } from './graph.js';
 import { icon, hydrateIcons } from './icons.js';
 import { initTooltips } from './tooltip.js';
 import { Ruler } from './ruler.js';
+import { buildSteps, slopePoints } from './guide.js';
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -39,6 +40,8 @@ const state = {
   solution: false,
   categories: saved.categories?.length ? saved.categories : ['quadratic', 'cubic', 'quartic'],
   penSeen: false,
+  guide: -1,
+  steps: [],
 };
 
 function persist() {
@@ -70,6 +73,7 @@ function setFunction(expr, { resetDrawing = true } = {}) {
   $('#fnInput').value = state.expr;
   if (resetDrawing) {
     state.strokes = []; state.zeros = []; state.dots = []; state.history = [];
+    closeGuide(false);
     setSolution(false);
   }
   hideToast();
@@ -82,6 +86,7 @@ function setFunction(expr, { resetDrawing = true } = {}) {
 function reanalyze() {
   if (!state.f) return;
   state.features = analyze(state.f, state.view.xMin, state.view.xMax);
+  if (state.guide >= 0) { buildGuide(); renderGuide(); }
   requestRender();
 }
 
@@ -110,7 +115,15 @@ function monotonySegments() {
 }
 
 function render() {
-  const { f, fp, help, features } = state;
+  const { f, fp, features } = state;
+  const g = (state.guide >= 0 && state.steps[state.guide]?.show) || {};
+  const help = {
+    ...state.help,
+    extrema: state.help.extrema || !!g.extrema,
+    monotony: state.help.monotony || !!g.monotony,
+    inflection: state.help.inflection || !!g.inflection,
+  };
+  const slopes = g.slopes && f ? slopePoints(fp, features, state.view) : [];
   const fmt = (n) => (Math.abs(n) < 0.005 ? 0 : n).toFixed(2).replace('.', ',').replace('-', '−');
 
   // Oben: f(x)
@@ -130,6 +143,7 @@ function render() {
       top.point(p.x, p.y, COLORS.dot, 5);
       top.label('WP', p.x, p.y, '#6d28d9', { align: 'left', base: 'middle', dx: 9, dy: -9 });
     }
+    for (const s of slopes) miniTangent(s.x, s.m);
     if (help.tangent) drawTangent(fmt);
   }
 
@@ -154,12 +168,34 @@ function render() {
         if (help.slopeDot) bottom.point(state.tangentX, m, COLORS.tangent);
       }
     }
-    if (state.solution) bottom.curve(fp, COLORS.fp, 3.2, 0.9);
+    for (const s of slopes) {
+      bottom.dashedV(s.x, 0, bottom.py(s.m), COLORS.dot, 0.35);
+      bottom.point(s.x, s.m, COLORS.dot, 4.5);
+    }
+    if (state.solution || g.curve) bottom.curve(fp, COLORS.fp, 3.2, 0.9);
     bottom.strokes(state.strokes);
     for (const z of state.zeros) bottom.cross(z.x, 0);
     for (const d of state.dots) bottom.point(d.x, d.y, COLORS.dot);
     ruler.draw(bottom.ctx, ruler.frame(bottom.w, bottom.h));
   }
+}
+
+function miniTangent(x, m) {
+  const y = state.f(x);
+  if (!Number.isFinite(y)) return;
+  const ux = top.w / (state.view.xMax - state.view.xMin), uy = top.h / (state.view.yMax - state.view.yMin);
+  const n = Math.hypot(ux, m * uy), L = 26;
+  const X = top.px(x), Y = top.py(y);
+  const { ctx } = top;
+  ctx.save();
+  ctx.strokeStyle = COLORS.dot; ctx.lineWidth = 2; ctx.lineCap = 'round'; ctx.globalAlpha = 0.85;
+  ctx.beginPath();
+  ctx.moveTo(X - (ux / n) * L, Y + ((m * uy) / n) * L);
+  ctx.lineTo(X + (ux / n) * L, Y - ((m * uy) / n) * L);
+  ctx.stroke();
+  ctx.restore();
+  top.dashedV(x, Y, top.h, COLORS.dot, 0.3);
+  top.point(x, y, COLORS.dot, 3.5);
 }
 
 function drawTangent(fmt) {
@@ -462,10 +498,65 @@ function hideToast() { $('#toast').hidden = true; }
 // ---------- Bedienelemente ----------
 function setSolution(on) {
   state.solution = on;
+  syncSolutionBtn();
+  requestRender();
+}
+
+function syncSolutionBtn() {
+  const on = state.solution || state.guide >= 0;
   const b = $('#btnSolution');
   b.classList.toggle('on', on);
   b.querySelector('.ic').outerHTML = icon(on ? 'eyeOff' : 'eye');
+}
+
+// ---------- Lösungsweg ----------
+function buildGuide() {
+  state.steps = buildSteps({ f: state.f, fp: state.fp, features: state.features, view: state.view, segments: monotonySegments() });
+}
+
+function openGuide() {
+  if (!state.f) return;
+  hideToast();
+  buildGuide();
+  state.guide = 0;
+  $('#guide').hidden = false;
+  renderGuide();
+  syncSolutionBtn();
   requestRender();
+}
+
+function closeGuide(keepCurve = false) {
+  if (state.guide < 0) return;
+  state.guide = -1;
+  $('#guide').hidden = true;
+  state.solution = keepCurve;
+  syncSolutionBtn();
+  requestRender();
+}
+
+function setStep(i) {
+  state.guide = Math.max(0, Math.min(state.steps.length - 1, i));
+  renderGuide();
+  requestRender();
+}
+
+function renderGuide() {
+  const i = state.guide, n = state.steps.length, step = state.steps[i];
+  if (!step) return;
+  $('#guideCount').textContent = `Schritt ${i + 1} von ${n}`;
+  $('#guideBar').innerHTML = state.steps.map((_, k) =>
+    `<button class="${k < i ? 'done' : k === i ? 'cur' : ''}" data-step="${k}" aria-label="Schritt ${k + 1}"></button>`).join('');
+  $('#guideTitle').textContent = step.title;
+  $('#guideBody').innerHTML = step.html;
+  $('#guidePrev').disabled = i === 0;
+  const next = $('#guideNext');
+  next.textContent = i === n - 1 ? 'Fertig' : 'Weiter';
+  next.classList.toggle('finish', i === n - 1);
+}
+
+function toggleGuide() {
+  if (state.guide >= 0 || state.solution) { closeGuide(false); setSolution(false); }
+  else openGuide();
 }
 
 function toggleRuler() {
@@ -576,7 +667,17 @@ document.addEventListener('fullscreenchange', () => {
 function bind() {
   $('#btnRandom').addEventListener('click', newRandom);
   $('#fnPill').addEventListener('click', () => openPopover());
-  $('#btnSolution').addEventListener('click', () => setSolution(!state.solution));
+  $('#btnSolution').addEventListener('click', toggleGuide);
+  $('#guideClose').addEventListener('click', () => closeGuide(false));
+  $('#guidePrev').addEventListener('click', () => setStep(state.guide - 1));
+  $('#guideNext').addEventListener('click', () => {
+    if (state.guide >= state.steps.length - 1) closeGuide(true);
+    else setStep(state.guide + 1);
+  });
+  $('#guideBar').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-step]');
+    if (b) setStep(+b.dataset.step);
+  });
   $('#btnShare').addEventListener('click', share);
   $('#btnFullscreen').addEventListener('click', toggleFullscreen);
   if (!document.documentElement.requestFullscreen) $('#btnFullscreen').hidden = true;
@@ -624,13 +725,15 @@ function bind() {
 
   document.addEventListener('keydown', (e) => {
     const typing = e.target.closest('input, textarea');
-    if (e.key === 'Escape') { openPopover(false); hideToast(); if (typing) e.target.blur(); return; }
+    if (e.key === 'Escape') { openPopover(false); hideToast(); closeGuide(false); if (typing) e.target.blur(); return; }
     if (typing) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); undo(); return; }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const map = {
       r: newRandom,
-      l: () => setSolution(!state.solution),
+      l: toggleGuide,
+      ArrowRight: () => state.guide >= 0 && $('#guideNext').click(),
+      ArrowLeft: () => state.guide >= 0 && setStep(state.guide - 1),
       p: check,
       f: () => openPopover(),
       t: () => { state.help.tangent = !state.help.tangent; syncHelp(); },
@@ -648,7 +751,7 @@ function bind() {
 
 // ---------- Start ----------
 hydrateIcons();
-initTooltips({ solutionOn: () => state.solution, tangentOn: () => state.help.tangent });
+initTooltips({ solutionOn: () => state.solution || state.guide >= 0, tangentOn: () => state.help.tangent });
 buildPopover();
 bind();
 setTool('pen');

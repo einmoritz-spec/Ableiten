@@ -61,6 +61,7 @@
     </div>
   </header>
 
+  <div class="stage">
   <main id="workspace" class="workspace">
     <section class="pane">
       <span class="badge badge-f"><i>f</i>(<i>x</i>)</span>
@@ -111,6 +112,21 @@
       <canvas id="cvBottom"></canvas>
     </section>
   </main>
+
+  <aside id="guide" class="guide" aria-label="Lösungsweg" hidden>
+    <div class="guide-head">
+      <span id="guideCount" class="guide-count"></span>
+      <button id="guideClose" class="guide-x" data-icon="close" aria-label="Schließen"></button>
+    </div>
+    <div id="guideBar" class="guide-bar"></div>
+    <h2 id="guideTitle" class="guide-title"></h2>
+    <div id="guideBody" class="guide-body"></div>
+    <div class="guide-nav">
+      <button id="guidePrev" class="guide-btn ghost">Zurück</button>
+      <button id="guideNext" class="guide-btn primary">Weiter</button>
+    </div>
+  </aside>
+  </div>
 
   <div id="flash" class="flash" role="status"></div>
 
