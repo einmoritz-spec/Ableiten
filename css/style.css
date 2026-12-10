@@ -340,6 +340,8 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--blue); outl
 }
 .seg button:hover, .helps button:hover:not(:disabled) { background: var(--soft); color: var(--text); }
 .seg button.active { background: var(--text); color: #fff; }
+.seg button.toggle.active { background: var(--blue-soft); color: #1d4ed8; }
+.seg button.toggle.active .ic { color: #1d4ed8; }
 .seg button.t-zero .ic { color: var(--red); }
 .seg button.t-dot .ic { color: var(--violet); }
 .seg button.active .ic { color: #fff; }

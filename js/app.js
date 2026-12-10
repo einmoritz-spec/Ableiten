@@ -4,6 +4,7 @@ import { randomFunction, CATEGORIES } from './random.js';
 import { Plane, COLORS } from './graph.js';
 import { icon, hydrateIcons } from './icons.js';
 import { initTooltips } from './tooltip.js';
+import { Ruler } from './ruler.js';
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -48,6 +49,7 @@ function persist() {
 
 const top = new Plane($('#cvTop'), state.view);
 const bottom = new Plane($('#cvBottom'), state.view);
+const ruler = new Ruler();
 
 // ---------- Funktion setzen ----------
 function setFunction(expr, { resetDrawing = true } = {}) {
@@ -156,6 +158,7 @@ function render() {
     bottom.strokes(state.strokes);
     for (const z of state.zeros) bottom.cross(z.x, 0);
     for (const d of state.dots) bottom.point(d.x, d.y, COLORS.dot);
+    ruler.draw(bottom.ctx, ruler.frame(bottom.w, bottom.h));
   }
 }
 
@@ -227,7 +230,7 @@ top.canvas.addEventListener('pointerup', stopTangent);
 top.canvas.addEventListener('pointercancel', stopTangent);
 
 // Unten: zeichnen
-let drawing = false, stroke = null, activePointer = null;
+let stroke = null, activePointer = null;
 
 function eraseAt(p) {
   const tx = (state.view.xMax - state.view.xMin) * 0.025;
@@ -243,59 +246,147 @@ function eraseAt(p) {
   }
 }
 
+function localPx(plane, e) {
+  const r = plane.canvas.getBoundingClientRect();
+  return { x: e.clientX - r.left, y: e.clientY - r.top };
+}
+const toMath = (q) => bottom.toMath(q.x, q.y);
+
+// Strecke: Endpunkte am Raster (½-Schritte), an Punkten und waagerecht einrasten
+function snapPoint(q, start) {
+  const R = 9;
+  for (const d of state.dots) {
+    if (Math.hypot(bottom.px(d.x) - q.x, bottom.py(d.y) - q.y) < R + 3) return { x: d.x, y: d.y };
+  }
+  const m = toMath(q);
+  const gx = Math.round(m.x * 2) / 2, gy = Math.round(m.y * 2) / 2;
+  if (Math.abs(bottom.px(gx) - q.x) < R) m.x = gx;
+  if (Math.abs(bottom.py(gy) - q.y) < R) m.y = gy;
+  if (start && Math.abs(bottom.py(start.y) - bottom.py(m.y)) < 8) m.y = start.y;
+  return m;
+}
+
+// Gerade Striche dicht mit Punkten füllen (für Glättung und Prüfen)
+function densify(a, b) {
+  const n = Math.max(2, Math.ceil(Math.hypot(bottom.px(b.x) - bottom.px(a.x), bottom.py(b.y) - bottom.py(a.y)) / 4));
+  return Array.from({ length: n + 1 }, (_, k) => ({ x: a.x + ((b.x - a.x) * k) / n, y: a.y + ((b.y - a.y) * k) / n }));
+}
+
+let mode = null;     // 'pen' | 'straight' | 'erase' | 'move' | 'rotate'
+let rulerSide = 0, rulerGrab = null, lineStart = null;
+
 bottom.canvas.addEventListener('pointerdown', (e) => {
   if (e.pointerType === 'pen') state.penSeen = true;
-  if (state.penSeen && e.pointerType === 'touch') return; // Handballen ignorieren
   if (activePointer !== null || e.button > 0) return;
+  const q = localPx(bottom, e);
+  const f = ruler.frame(bottom.w, bottom.h);
+  const hit = ruler.hit(f, q.x, q.y);
+  const onRuler = hit === 'knob' || hit === 'body';
+  // Handballen ignorieren – das Lineal darf aber mit dem Finger bewegt werden
+  if (state.penSeen && e.pointerType === 'touch' && !onRuler) return;
+
   activePointer = e.pointerId;
   bottom.canvas.setPointerCapture(e.pointerId);
-  const p = localPoint(bottom, e);
   hideToast();
-  if (state.tool === 'pen') {
-    drawing = true;
+
+  if (hit === 'knob') { mode = 'rotate'; ruler.rotating = true; requestRender(); return; }
+  if (hit === 'body') { mode = 'move'; rulerGrab = { x: q.x - f.cx, y: q.y - f.cy }; bottom.canvas.style.cursor = 'grabbing'; return; }
+
+  const p = toMath(q);
+  if (state.tool === 'pen' && hit?.edge) {
+    mode = 'straight';
+    rulerSide = hit.edge;
+    const a = toMath(ruler.project(f, q.x, q.y, rulerSide));
+    stroke = [a, a];
+    lineStart = a;
+  } else if (state.tool === 'pen') {
+    mode = 'pen';
     stroke = [p];
-    state.strokes.push(stroke);
-    state.history.push({ type: 'stroke', ref: stroke });
+  } else if (state.tool === 'line') {
+    mode = 'straight';
+    rulerSide = 0;
+    lineStart = snapPoint(q);
+    stroke = [lineStart, lineStart];
   } else if (state.tool === 'zero') {
     const z = { x: p.x };
     state.zeros.push(z);
     state.history.push({ type: 'zero', ref: z });
   } else if (state.tool === 'dot') {
-    const d = { x: p.x, y: p.y };
+    const d = snapPoint(q);
     state.dots.push(d);
     state.history.push({ type: 'dot', ref: d });
   } else if (state.tool === 'eraser') {
-    drawing = true;
+    mode = 'erase';
     eraseAt(p);
+  }
+  if (stroke) {
+    state.strokes.push(stroke);
+    state.history.push({ type: 'stroke', ref: stroke });
   }
   requestRender();
 });
 
 bottom.canvas.addEventListener('pointermove', (e) => {
-  if (!drawing || e.pointerId !== activePointer) return;
-  const events = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
-  for (const ev of events) {
-    const p = localPoint(bottom, ev);
-    if (state.tool === 'pen') {
-      const last = stroke[stroke.length - 1];
-      const minD = (state.view.xMax - state.view.xMin) / 600;
-      if (Math.hypot(p.x - last.x, p.y - last.y) > minD) stroke.push(p);
-    } else eraseAt(p);
+  if (e.pointerId !== activePointer) {
+    // Mauszeiger passend zum Lineal
+    if (activePointer === null && e.pointerType === 'mouse') {
+      const q = localPx(bottom, e);
+      const hit = ruler.hit(ruler.frame(bottom.w, bottom.h), q.x, q.y);
+      bottom.canvas.style.cursor = hit === 'knob' ? 'alias' : hit === 'body' ? 'grab' : '';
+    }
+    return;
   }
+  const f = ruler.frame(bottom.w, bottom.h);
+  const q = localPx(bottom, e);
+  if (mode === 'move') {
+    ruler.fx = Math.max(0, Math.min(1, (q.x - rulerGrab.x) / bottom.w));
+    ruler.fy = Math.max(0, Math.min(1, (q.y - rulerGrab.y) / bottom.h));
+  } else if (mode === 'rotate') {
+    ruler.rotateTo(f, q.x, q.y);
+  } else if (mode === 'straight') {
+    stroke[1] = rulerSide ? toMath(ruler.project(f, q.x, q.y, rulerSide)) : snapPoint(q, lineStart);
+  } else if (mode === 'pen') {
+    const events = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+    const minD = (state.view.xMax - state.view.xMin) / 600;
+    for (const ev of events) {
+      const p = toMath(localPx(bottom, ev));
+      const last = stroke[stroke.length - 1];
+      if (Math.hypot(p.x - last.x, p.y - last.y) > minD) stroke.push(p);
+    }
+  } else if (mode === 'erase') {
+    eraseAt(toMath(q));
+  } else return;
   requestRender();
 });
 
 const endDraw = (e) => {
   if (e.pointerId !== activePointer) return;
-  drawing = false; stroke = null; activePointer = null;
+  if (mode === 'straight' && stroke) {
+    const [a, b] = stroke;
+    const len = Math.hypot(bottom.px(b.x) - bottom.px(a.x), bottom.py(b.y) - bottom.py(a.y));
+    if (len < 3) undo();
+    else stroke.splice(0, 2, ...densify(a, b));
+  }
+  if (mode === 'move') bottom.canvas.style.cursor = '';
+  ruler.rotating = false;
+  mode = null; stroke = null; activePointer = null; lineStart = null;
+  requestRender();
 };
 bottom.canvas.addEventListener('pointerup', endDraw);
 bottom.canvas.addEventListener('pointercancel', endDraw);
 
-// Mausrad-Zoom (beide Ebenen gemeinsam)
+// Mausrad: über dem Lineal drehen, sonst zoomen (beide Ebenen gemeinsam)
 for (const plane of [top, bottom]) {
   plane.canvas.addEventListener('wheel', (e) => {
     e.preventDefault();
+    if (plane === bottom) {
+      const q = localPx(bottom, e);
+      if (ruler.hit(ruler.frame(bottom.w, bottom.h), q.x, q.y)) {
+        ruler.rotateBy((Math.sign(e.deltaY) * Math.PI) / 180);
+        requestRender();
+        return;
+      }
+    }
     const p = localPoint(plane, e);
     zoom(e.deltaY > 0 ? 1.12 : 1 / 1.12, p.x, p.y);
   }, { passive: false });
@@ -374,6 +465,12 @@ function setSolution(on) {
   const b = $('#btnSolution');
   b.classList.toggle('on', on);
   b.querySelector('.ic').outerHTML = icon(on ? 'eyeOff' : 'eye');
+  requestRender();
+}
+
+function toggleRuler() {
+  ruler.on = !ruler.on;
+  $('#btnRuler').classList.toggle('active', ruler.on);
   requestRender();
 }
 
@@ -516,6 +613,7 @@ function bind() {
     state.help[k] = !state.help[k];
     syncHelp();
   }));
+  $('#btnRuler').addEventListener('click', toggleRuler);
   $('#btnUndo').addEventListener('click', undo);
   $('#btnClear').addEventListener('click', clearDrawing);
   $('#btnCheck').addEventListener('click', check);
@@ -536,7 +634,8 @@ function bind() {
       p: check,
       f: () => openPopover(),
       t: () => { state.help.tangent = !state.help.tangent; syncHelp(); },
-      1: () => setTool('pen'), 2: () => setTool('zero'), 3: () => setTool('dot'), 4: () => setTool('eraser'),
+      1: () => setTool('pen'), 2: () => setTool('line'), 3: () => setTool('zero'), 4: () => setTool('dot'), 5: () => setTool('eraser'),
+      6: toggleRuler,
       '+': () => zoom(0.8), '-': () => zoom(1.25), 0: resetView,
       Delete: clearDrawing,
     };
