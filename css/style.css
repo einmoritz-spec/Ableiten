@@ -405,52 +405,31 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--blue); outl
   z-index: 100;
   left: 0;
   top: 0;
-  max-width: 260px;
-  padding: 10px 12px 11px;
-  border-radius: 12px;
-  background: #0f172a;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: rgba(51, 65, 85, .72);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
   color: #fff;
-  box-shadow: 0 10px 30px rgba(15, 23, 42, .28), 0 2px 6px rgba(15, 23, 42, .18);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
   pointer-events: none;
   opacity: 0;
-  transform: translateY(var(--from, 4px)) scale(.98);
-  transition: opacity .14s ease, transform .14s ease;
+  transition: opacity .12s ease;
 }
-.tip.show { opacity: 1; transform: none; }
-.tip::before {
-  content: '';
-  position: absolute;
-  left: var(--ax, 50%);
-  width: 10px;
-  height: 10px;
-  background: #0f172a;
-  border-radius: 2px;
-  transform: translateX(-50%) rotate(45deg);
+.tip.show { opacity: 1; }
+.tip kbd {
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, .16);
+  font: 600 10px/15px Inter, system-ui, sans-serif;
+  color: rgba(255, 255, 255, .85);
 }
-.tip[data-side="below"]::before { top: -4px; }
-.tip[data-side="above"]::before { bottom: -4px; }
-.tip[data-side="left"]::before { left: auto; right: -4px; top: var(--ay, 50%); transform: translateY(-50%) rotate(45deg); }
-.tip-head { display: flex; align-items: center; gap: 8px; }
-.tip-title { font-size: 13px; font-weight: 650; letter-spacing: -.005em; white-space: nowrap; }
-.tip-accent { width: 8px; height: 8px; border-radius: 50%; flex: none; }
-.tip-keys { margin-left: auto; padding-left: 10px; display: flex; gap: 3px; }
-.tip-keys kbd {
-  min-width: 20px;
-  height: 20px;
-  padding: 0 5px;
-  display: grid;
-  place-items: center;
-  border-radius: 5px;
-  background: rgba(255, 255, 255, .12);
-  border: 1px solid rgba(255, 255, 255, .16);
-  border-bottom-width: 2px;
-  font: 600 11px Inter, system-ui, sans-serif;
-  color: #e2e8f0;
-}
-.tip-desc { margin-top: 4px; font-size: 12px; line-height: 1.45; color: #a8b3c4; font-weight: 450; }
-.tip-desc b { color: #fff; font-weight: 600; }
-.tip-state { margin-top: 7px; font-size: 11px; font-weight: 600; color: #64748b; text-transform: uppercase; letter-spacing: .05em; }
-.tip-state.on { color: #5eead4; }
+.tip kbd:first-of-type { margin-left: 2px; }
 
 /* ---------- Schmale Bildschirme ---------- */
 @media (max-width: 760px) {
