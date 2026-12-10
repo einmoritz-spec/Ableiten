@@ -5,6 +5,8 @@ const num = (n) => {
   return String(r).replace('.', ',').replace('-', '−');
 };
 const X = (x) => `<b>x = ${num(x)}</b>`;
+const MORE = '<li class="more">… und so weiter im Wechsel</li>';
+const cap = (rows) => (rows.length > 6 ? rows.slice(0, 5).join('') + MORE : rows.join(''));
 const list = (items, max = 5) => {
   const shown = items.slice(0, max);
   const tail = items.length > max ? ' und weitere' : '';
@@ -14,19 +16,23 @@ const list = (items, max = 5) => {
 
 // Steigungen an „schönen“ Stellen zum Ablesen
 export function slopePoints(fp, features, view) {
-  const pts = [];
   const avoid = features.extrema.map((e) => e.x);
+  const collect = (step) => {
+    const pts = [];
+    for (let x = Math.ceil((view.xMin + 0.3) / step) * step; x <= view.xMax - 0.3; x += step) {
+      if (avoid.some((a) => Math.abs(a - x) < 0.25)) continue;
+      const m = fp(x);
+      if (!Number.isFinite(m) || m < view.yMin + 0.2 || m > view.yMax - 0.2) continue;
+      pts.push({ x, m });
+    }
+    return pts;
+  };
   const span = view.xMax - view.xMin;
-  const step = span > 14 ? 2 : 1;
-  for (let x = Math.ceil(view.xMin + 0.3); x <= view.xMax - 0.3; x += step) {
-    if (avoid.some((a) => Math.abs(a - x) < 0.3)) continue;
-    const m = fp(x);
-    if (!Number.isFinite(m) || m < view.yMin + 0.2 || m > view.yMax - 0.2) continue;
-    pts.push({ x, m });
-  }
+  let pts = collect(span > 14 ? 2 : 1);
+  if (pts.length < 4) pts = collect(span > 14 ? 1 : 0.5);   // steile Funktionen: auch halbe Stellen
   // gleichmäßig auf höchstens 6 Punkte ausdünnen
   if (pts.length > 6) {
-    const k = pts.length / 6;
+    const k = (pts.length - 1) / 5;
     return Array.from({ length: 6 }, (_, i) => pts[Math.round(i * k)]);
   }
   return pts;
@@ -72,9 +78,9 @@ export function buildSteps({ f, fp, features, view, segments }) {
       const rows = segments.map((s, i) => {
         const where = i === 0 ? `links von ${num(s.b)}` : i === segments.length - 1 ? `rechts von ${num(s.a)}` : `zwischen ${num(s.a)} und ${num(s.b)}`;
         return `<li class="${s.rising ? 'up' : 'down'}"><span>${where}</span><span>f ${s.rising ? 'steigt' : 'fällt'} → f′ <b>${s.rising ? 'oben (+)' : 'unten (−)'}</b></span></li>`;
-      }).join('');
+      });
       html = `<p>Schau zwischen den ✕, ob f von links nach rechts <b>steigt</b> oder <b>fällt</b>.</p>
-        <ul class="rows">${rows}</ul>
+        <ul class="rows">${cap(rows)}</ul>
         <p class="go">Wo f steigt, ist die Steigung positiv – f′ liegt <b>über</b> der x-Achse. Wo f fällt, liegt f′ <b>darunter</b>.</p>`;
     }
     steps.push({ title: 'Steigt oder fällt f?', html, show: { extrema: true, monotony: true } });
@@ -97,9 +103,9 @@ export function buildSteps({ f, fp, features, view, segments }) {
         const d = 0.05;
         const isMax = fp(p.x) > fp(p.x - d) && fp(p.x) > fp(p.x + d);
         return `<li class="${isMax ? 'up' : 'down'}"><span>${X(p.x)}</span><span>f′ hat einen <b>${isMax ? 'Hochpunkt' : 'Tiefpunkt'}</b> bei (${num(p.x)} | ${num(p.slope)})</span></li>`;
-      }).join('');
+      });
       html = `<p>An den <b>Wendepunkten</b> ist f am steilsten (oder am wenigsten steil). Dort hat f′ einen Hoch- oder Tiefpunkt.</p>
-        <ul class="rows">${items}</ul>
+        <ul class="rows">${cap(items)}</ul>
         <p class="go">Lies dort mit dem Steigungsdreieck die Steigung m ab und setze unten einen Punkt bei (x | m).</p>`;
     }
     steps.push({ title: constant ? 'Wie steil ist f?' : 'Wo ist f am steilsten?', html, show: { extrema: true, monotony: true, inflection: true } });
